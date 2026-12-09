@@ -3,6 +3,7 @@ import { FIELD_LIMITS, PLANT_CATEGORIES, type PlantCategory } from '@/lib/valida
 
 export interface ISolarLead extends Document {
   userId: mongoose.Types.ObjectId;
+  idempotencyKey?: string;
   // Quote Modal ("Get a quote for your roof.")
   monthlyBill?: number;
   // Lead Enquiry ("Request Your Free Solar Quote")
@@ -19,6 +20,12 @@ const SolarLeadSchema = new Schema<ISolarLead>(
       required: true,
       ref: 'User',
       index: true,
+    },
+    idempotencyKey: {
+      type: String,
+      required: false,
+      trim: true,
+      maxlength: 64,
     },
     monthlyBill: {
       type: Number,
@@ -47,6 +54,7 @@ const SolarLeadSchema = new Schema<ISolarLead>(
 SolarLeadSchema.index({ createdAt: -1 });
 SolarLeadSchema.index({ userId: 1, createdAt: -1 });
 SolarLeadSchema.index({ plantCategory: 1, createdAt: -1 }, { sparse: true });
+SolarLeadSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 const SolarLead: Model<ISolarLead> =
   mongoose.models.SolarLead ||

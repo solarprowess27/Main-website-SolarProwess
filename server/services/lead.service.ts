@@ -14,6 +14,7 @@ import type {
 
 export interface SubmitLeadResult {
   ignored: boolean;
+  deduplicated?: boolean;
   userStatus?: 'new' | 'existing';
   leadId?: string;
   userId?: string;
@@ -37,13 +38,13 @@ export interface PaginatedLeadsResult {
 }
 
 export class LeadService {
-  constructor(private readonly repository: LeadRepository) {}
+  private readonly repository: LeadRepository;
 
-  async submitLead(
-    data: NormalizedLeadSubmission,
-    clientIp?: string,
-    userAgent?: string,
-  ): Promise<SubmitLeadResult> {
+  constructor(repository: LeadRepository) {
+    this.repository = repository;
+  }
+
+  async submitLead(data: NormalizedLeadSubmission): Promise<SubmitLeadResult> {
     if (data.honeypotTriggered) {
       logger.info({ kind: data.kind }, 'Honeypot triggered; skipping persistence');
       return {
@@ -71,9 +72,11 @@ export class LeadService {
     const leadData: CreateLeadInput =
       data.kind === 'quote'
         ? {
+            idempotencyKey: data.idempotencyKey,
             monthlyBill: data.monthlyBill,
           }
         : {
+            idempotencyKey: data.idempotencyKey,
             plantCategory: data.plantCategory,
             requirementDetails: data.requirementDetails,
           };
@@ -85,20 +88,6 @@ export class LeadService {
       utm_campaign: data.attribution.utm.utm_campaign,
       utm_content: data.attribution.utm.utm_content,
       utm_term: data.attribution.utm.utm_term,
-      platform: data.attribution.platform,
-      gclid: data.attribution.gclid,
-      fbclid: data.attribution.fbclid,
-      fbp: data.attribution.fbp,
-      fbc: data.attribution.fbc,
-      matchtype: data.attribution.matchtype,
-      network: data.attribution.network,
-      device: data.attribution.device,
-      keyword: data.attribution.keyword,
-      placement: data.attribution.placement,
-      campaignid: data.attribution.campaignid,
-      adgroupid: data.attribution.adgroupid,
-      clientIp,
-      userAgent,
     };
 
     const result = await this.repository.upsertLeadSubmission(
@@ -111,6 +100,7 @@ export class LeadService {
       {
         kind: data.kind,
         userStatus: result.userStatus,
+        deduplicated: result.deduplicated,
         leadId: String(result.lead._id),
       },
       'Solar lead submission persisted',
@@ -118,6 +108,7 @@ export class LeadService {
 
     return {
       ignored: false,
+      deduplicated: result.deduplicated,
       userStatus: result.userStatus,
       leadId: String(result.lead._id),
       userId: String(result.user._id),

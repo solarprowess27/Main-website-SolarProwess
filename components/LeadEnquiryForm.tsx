@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { resolveFormAttribution } from "@/lib/attribution";
+import { clearConsumedAttribution, resolveFormAttribution } from "@/lib/attribution";
 import {
   createSubmissionSignature,
   FIELD_LIMITS,
@@ -41,10 +41,45 @@ const LEAD_FIELD_ORDER: readonly LeadFormField[] = [
   "details",
 ];
 
-const DEMO_SUCCESS_MESSAGE =
-  "Demo complete. Your details were validated locally. Nothing was sent or saved.";
-const DEMO_DUPLICATE_MESSAGE =
-  "Demo validation already completed for these details. Edit any field to test again.";
+const SUCCESS_MESSAGE = "Thank you! Your solar quote request has been submitted.";
+const DUPLICATE_MESSAGE =
+  "Your quote request has already been submitted. Edit any field to send another enquiry.";
+
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+interface SignupApiResponse {
+  success?: boolean;
+  message?: string;
+  code?: string;
+  errors?: Record<string, string>;
+  data?: {
+    ignored?: boolean;
+    deduplicated?: boolean;
+  };
+}
+
+function mapServerLeadErrors(serverErrors?: Record<string, string>): LeadFormErrors {
+  if (!serverErrors) return {};
+  const mapped: LeadFormErrors = {};
+  if (serverErrors.name) mapped.name = serverErrors.name;
+  if (serverErrors.phone ?? serverErrors.mobile) {
+    mapped.phone = serverErrors.phone ?? serverErrors.mobile;
+  }
+  if (serverErrors.email) mapped.email = serverErrors.email;
+  if (serverErrors.pincode) mapped.pincode = serverErrors.pincode;
+  if (serverErrors.category ?? serverErrors.plantCategory) {
+    mapped.category = serverErrors.category ?? serverErrors.plantCategory;
+  }
+  if (serverErrors.details ?? serverErrors.requirementDetails) {
+    mapped.details = serverErrors.details ?? serverErrors.requirementDetails;
+  }
+  return mapped;
+}
 
 export function LeadEnquiryForm() {
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -54,6 +89,7 @@ export function LeadEnquiryForm() {
   const categoryRef = useRef<HTMLSelectElement | null>(null);
   const detailsRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
 
   const [values, setValues] = useState<LeadFormValues>({
     name: "",
@@ -65,7 +101,9 @@ export function LeadEnquiryForm() {
     website: "",
   });
   const [errors, setErrors] = useState<LeadFormErrors>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastSubmittedSignature, setLastSubmittedSignature] = useState<string | null>(
     null,
   );
@@ -74,7 +112,9 @@ export function LeadEnquiryForm() {
     const nextValues = { ...values, [field]: nextValue };
     setValues(nextValues);
     setSuccessMessage(null);
+    setSubmitError(null);
     setLastSubmittedSignature(null);
+    idempotencyKeyRef.current = generateIdempotencyKey();
 
     if (field !== "website" && errors[field]) {
       const validation = validateLeadForm(nextValues);
@@ -100,55 +140,113 @@ export function LeadEnquiryForm() {
     map[field]?.focus();
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submittingRef.current) {
+    if (submittingRef.current || isSubmitting) {
       return;
     }
+
+    const validation = validateLeadForm(values);
+    setValues(validation.normalized);
+    setSubmitError(null);
+
+    if (validation.honeypotTriggered) {
+      setErrors({});
+      setSuccessMessage(null);
+      return;
+    }
+
+    if (!validation.isValid) {
+      setErrors(validation.errors);
+      setSuccessMessage(null);
+      const firstInvalid = LEAD_FIELD_ORDER.find((f) => validation.errors[f]);
+      if (firstInvalid) {
+        focusField(firstInvalid);
+      }
+      return;
+    }
+
+    setErrors({});
+    const signature = createSubmissionSignature({
+      name: validation.normalized.name,
+      phone: validation.normalized.phone,
+      email: validation.normalized.email,
+      pincode: validation.normalized.pincode,
+      category: validation.normalized.category,
+      details: validation.normalized.details,
+    });
+
+    if (lastSubmittedSignature === signature) {
+      setSuccessMessage(DUPLICATE_MESSAGE);
+      return;
+    }
+
     submittingRef.current = true;
+    setIsSubmitting(true);
+    setSuccessMessage(null);
+
+    const consumedSnapshot = resolveFormAttribution();
 
     try {
-      const validation = validateLeadForm(values);
-      setValues(validation.normalized);
-
-      if (validation.honeypotTriggered) {
-        setErrors({});
-        setSuccessMessage(null);
-        return;
-      }
-
-      if (!validation.isValid) {
-        setErrors(validation.errors);
-        setSuccessMessage(null);
-        const firstInvalid = LEAD_FIELD_ORDER.find((f) => validation.errors[f]);
-        if (firstInvalid) {
-          focusField(firstInvalid);
-        }
-        return;
-      }
-
-      setErrors({});
-      const signature = createSubmissionSignature({
-        name: validation.normalized.name,
-        phone: validation.normalized.phone,
-        email: validation.normalized.email,
-        pincode: validation.normalized.pincode,
-        category: validation.normalized.category,
-        details: validation.normalized.details,
+      const response = await fetch("/api/signup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: validation.normalized.name,
+          phone: validation.normalized.phone,
+          email: validation.normalized.email,
+          pincode: validation.normalized.pincode,
+          category: validation.normalized.category,
+          details: validation.normalized.details,
+          website: values.website ?? "",
+          route: typeof window !== "undefined" ? window.location.pathname || "/" : "/",
+          idempotencyKey: idempotencyKeyRef.current,
+          attribution: consumedSnapshot
+            ? { params: consumedSnapshot.params }
+            : undefined,
+        }),
       });
 
-      if (lastSubmittedSignature === signature) {
-        setSuccessMessage(DEMO_DUPLICATE_MESSAGE);
+      let payload: SignupApiResponse | null = null;
+      try {
+        payload = (await response.json()) as SignupApiResponse;
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok || !payload?.success) {
+        if (response.status === 400 && payload?.errors) {
+          const mapped = mapServerLeadErrors(payload.errors);
+          if (Object.keys(mapped).length > 0) {
+            setErrors(mapped);
+            const firstInvalid = LEAD_FIELD_ORDER.find((f) => mapped[f]);
+            if (firstInvalid) {
+              focusField(firstInvalid);
+            }
+          }
+        }
+        setSubmitError(
+          payload?.message ||
+            "Unable to submit your request right now. Please try again.",
+        );
         return;
       }
 
-      // Resolve UTM attribution (live URL first, sessionStorage fallback) without clearing it.
-      void resolveFormAttribution();
+      if (!payload.data?.ignored) {
+        clearConsumedAttribution(consumedSnapshot);
+      }
 
       setLastSubmittedSignature(signature);
-      setSuccessMessage(DEMO_SUCCESS_MESSAGE);
+      setSuccessMessage(SUCCESS_MESSAGE);
+    } catch {
+      setSubmitError(
+        "Network error while submitting your request. Your entries are preserved—please try again.",
+      );
     } finally {
       submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -157,8 +255,6 @@ export function LeadEnquiryForm() {
 
   return (
     <form className="space-y-4" id="lead-form" noValidate onSubmit={handleSubmit}>
-      <p className="text-body-sm">Prototype form · No information is sent or saved.</p>
-
       <div className="sp-honeypot" aria-hidden="true">
         <label htmlFor="enquiry-website">Website</label>
         <input
@@ -189,7 +285,6 @@ export function LeadEnquiryForm() {
             autoComplete="name"
             maxLength={FIELD_LIMITS.nameMax}
             required
-            type="text"
             value={values.name}
             onChange={(e) => handleFieldChange("name", e.target.value)}
             aria-invalid={Boolean(errors.name)}
@@ -352,10 +447,12 @@ export function LeadEnquiryForm() {
       </div>
 
       <button
-        className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-800 text-white font-label-lg text-label-lg font-bold shadow-xl hover:shadow-2xl hover:shadow-emerald-600/30 active:scale-98 transition-all duration-300 flex items-center justify-center gap-2 group"
+        className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-800 disabled:opacity-60 disabled:cursor-not-allowed text-white font-label-lg text-label-lg font-bold shadow-xl hover:shadow-2xl hover:shadow-emerald-600/30 active:scale-98 transition-all duration-300 flex items-center justify-center gap-2 group"
         type="submit"
+        disabled={isSubmitting}
+        aria-busy={isSubmitting}
       >
-        <span>Submit Free Quote Request</span>
+        <span>{isSubmitting ? "Submitting..." : "Submit Free Quote Request"}</span>
         <svg
           aria-hidden="true"
           className="ui-icon text-[20px] group-hover:translate-x-1 transition-transform"
@@ -364,6 +461,16 @@ export function LeadEnquiryForm() {
           <use href="#sp-icon-send" />
         </svg>
       </button>
+
+      {submitError && (
+        <div
+          id="form-error"
+          role="alert"
+          className="p-4 rounded-xl bg-amber-100/70 border border-amber-300 text-[#97311c] font-body-sm text-body-sm text-center"
+        >
+          {submitError}
+        </div>
+      )}
 
       <div
         className={`${
@@ -375,7 +482,7 @@ export function LeadEnquiryForm() {
         <svg aria-hidden="true" className="ui-icon text-emerald-700" viewBox="0 0 24 24">
           <use href="#sp-icon-check_circle" />
         </svg>
-        <span>{successMessage ?? DEMO_SUCCESS_MESSAGE}</span>
+        <span>{successMessage ?? SUCCESS_MESSAGE}</span>
       </div>
     </form>
   );

@@ -33,13 +33,6 @@ const UtmOptionalString = z
     return val.slice(0, UTM_MAX_VALUE_LENGTH);
   });
 
-const OptionalMetaString = z
-  .string()
-  .trim()
-  .max(256)
-  .nullish()
-  .transform((val) => val || undefined);
-
 const AttributionParamsInputSchema = z
   .object({
     params: z
@@ -78,24 +71,20 @@ const CommonLeadMetaSchema = z.object({
     .max(500)
     .nullish()
     .transform((val) => val ?? undefined),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .nullish()
+    .transform((val) => val || undefined),
   attribution: AttributionParamsInputSchema,
   utm_source: UtmOptionalString,
   utm_medium: UtmOptionalString,
   utm_campaign: UtmOptionalString,
   utm_content: UtmOptionalString,
   utm_term: UtmOptionalString,
-  platform: OptionalMetaString,
-  gclid: OptionalMetaString,
-  fbclid: OptionalMetaString,
-  fbp: OptionalMetaString,
-  fbc: OptionalMetaString,
-  matchtype: OptionalMetaString,
-  network: OptionalMetaString,
-  device: OptionalMetaString,
-  keyword: OptionalMetaString,
-  placement: OptionalMetaString,
-  campaignid: OptionalMetaString,
-  adgroupid: OptionalMetaString,
 });
 
 const RawQuoteModalSchema = CommonLeadMetaSchema.extend({
@@ -122,18 +111,6 @@ const RawLeadEnquirySchema = CommonLeadMetaSchema.extend({
 
 export interface AttributionInputNormalized {
   utm: UtmParams;
-  platform?: string;
-  gclid?: string;
-  fbclid?: string;
-  fbp?: string;
-  fbc?: string;
-  matchtype?: string;
-  network?: string;
-  device?: string;
-  keyword?: string;
-  placement?: string;
-  campaignid?: string;
-  adgroupid?: string;
 }
 
 export interface NormalizedQuoteSubmission {
@@ -147,6 +124,7 @@ export interface NormalizedQuoteSubmission {
   countryCode: string;
   timezone: string;
   route: string;
+  idempotencyKey?: string;
   attribution: AttributionInputNormalized;
 }
 
@@ -162,6 +140,7 @@ export interface NormalizedEnquirySubmission {
   countryCode: string;
   timezone: string;
   route: string;
+  idempotencyKey?: string;
   attribution: AttributionInputNormalized;
 }
 
@@ -215,21 +194,7 @@ function buildAttributionInput(
     }
   }
 
-  return {
-    utm,
-    platform: meta.platform,
-    gclid: meta.gclid,
-    fbclid: meta.fbclid,
-    fbp: meta.fbp,
-    fbc: meta.fbc,
-    matchtype: meta.matchtype,
-    network: meta.network,
-    device: meta.device,
-    keyword: meta.keyword,
-    placement: meta.placement,
-    campaignid: meta.campaignid,
-    adgroupid: meta.adgroupid,
-  };
+  return { utm };
 }
 
 function toBillString(value: string | number | undefined): string {
@@ -294,6 +259,7 @@ export function validateLeadSubmissionPayload(rawBody: unknown): LeadValidationR
           countryCode: data.countryCode,
           timezone: data.timezone,
           route: data.route,
+          idempotencyKey: data.idempotencyKey,
           attribution,
         },
       };
@@ -331,6 +297,7 @@ export function validateLeadSubmissionPayload(rawBody: unknown): LeadValidationR
         countryCode: data.countryCode,
         timezone: data.timezone,
         route: data.route,
+        idempotencyKey: data.idempotencyKey,
         attribution,
       },
     };
@@ -362,6 +329,7 @@ export function validateLeadSubmissionPayload(rawBody: unknown): LeadValidationR
         countryCode: data.countryCode,
         timezone: data.timezone,
         route: data.route,
+        idempotencyKey: data.idempotencyKey,
         attribution,
       },
     };
@@ -397,6 +365,7 @@ export function validateLeadSubmissionPayload(rawBody: unknown): LeadValidationR
       countryCode: data.countryCode,
       timezone: data.timezone,
       route: data.route,
+      idempotencyKey: data.idempotencyKey,
       attribution,
     },
   };

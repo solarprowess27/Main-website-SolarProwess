@@ -26,6 +26,7 @@ export interface CreateUserInput {
 }
 
 export interface CreateLeadInput {
+  idempotencyKey?: string;
   monthlyBill?: number;
   plantCategory?: PlantCategory;
   requirementDetails?: string;
@@ -38,20 +39,6 @@ export interface CreateCampaignInput {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
-  platform?: string;
-  gclid?: string;
-  fbclid?: string;
-  fbp?: string;
-  fbc?: string;
-  matchtype?: string;
-  network?: string;
-  device?: string;
-  keyword?: string;
-  placement?: string;
-  campaignid?: string;
-  adgroupid?: string;
-  clientIp?: string;
-  userAgent?: string;
 }
 
 export interface LeadQueryFilter {
@@ -83,20 +70,6 @@ export interface PopulatedLeadRecord {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
-  platform?: string;
-  gclid?: string;
-  fbclid?: string;
-  fbp?: string;
-  fbc?: string;
-  matchtype?: string;
-  network?: string;
-  device?: string;
-  keyword?: string;
-  placement?: string;
-  campaignid?: string;
-  adgroupid?: string;
-  clientIp?: string;
-  userAgent?: string;
   userCreatedAt?: Date;
   utmCreatedAt?: Date;
 }
@@ -181,6 +154,44 @@ export class LeadRepository {
     return query.exec();
   }
 
+  private async findExistingByIdempotencyKey(
+    idempotencyKey: string,
+    session?: ClientSession,
+  ): Promise<{
+    user: IUser;
+    lead: ISolarLead;
+    campaign: IUtmCampaign;
+    userStatus: 'existing';
+    deduplicated: true;
+  } | null> {
+    const leadQuery = SolarLead.findOne({ idempotencyKey });
+    if (session) leadQuery.session(session);
+    const existingLead = await leadQuery.exec();
+    if (!existingLead) {
+      return null;
+    }
+
+    const userQuery = User.findById(existingLead.userId);
+    if (session) userQuery.session(session);
+    const existingUser = await userQuery.exec();
+
+    const campaignQuery = UtmCampaign.findOne({ leadId: existingLead._id });
+    if (session) campaignQuery.session(session);
+    const existingCampaign = await campaignQuery.exec();
+
+    if (!existingUser || !existingCampaign) {
+      return null;
+    }
+
+    return {
+      user: existingUser,
+      lead: existingLead,
+      campaign: existingCampaign,
+      userStatus: 'existing',
+      deduplicated: true,
+    };
+  }
+
   private async insertLeadAndCampaign(
     userId: mongoose.Types.ObjectId,
     leadData: CreateLeadInput,
@@ -216,6 +227,7 @@ export class LeadRepository {
     lead: ISolarLead;
     campaign: IUtmCampaign;
     userStatus: 'existing';
+    deduplicated: false;
   }> {
     const sessionOpts = session ? { session } : {};
     const updatedUser = await User.findByIdAndUpdate(
@@ -228,19 +240,30 @@ export class LeadRepository {
     );
 
     const resolvedUser = updatedUser ?? existing;
-    const { lead, campaign } = await this.insertLeadAndCampaign(
-      resolvedUser._id as mongoose.Types.ObjectId,
-      leadData,
-      campaignData,
-      session,
-    );
+    try {
+      const { lead, campaign } = await this.insertLeadAndCampaign(
+        resolvedUser._id as mongoose.Types.ObjectId,
+        leadData,
+        campaignData,
+        session,
+      );
 
-    return {
-      user: resolvedUser,
-      lead,
-      campaign,
-      userStatus: 'existing',
-    };
+      return {
+        user: resolvedUser,
+        lead,
+        campaign,
+        userStatus: 'existing',
+        deduplicated: false,
+      };
+    } catch (error) {
+      if (!session) {
+        await User.updateOne(
+          { _id: resolvedUser._id },
+          { $inc: { submissionCount: -1 } },
+        ).catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   async upsertLeadSubmission(
@@ -252,9 +275,20 @@ export class LeadRepository {
     lead: ISolarLead;
     campaign: IUtmCampaign;
     userStatus: 'new' | 'existing';
+    deduplicated: boolean;
   }> {
     try {
       return await runWithOptionalTransaction(async (session) => {
+        if (leadData.idempotencyKey) {
+          const existingRetry = await this.findExistingByIdempotencyKey(
+            leadData.idempotencyKey,
+            session,
+          );
+          if (existingRetry) {
+            return existingRetry;
+          }
+        }
+
         const matches = await this.findUsersByEmailOrPhone(
           userData.email,
           userData.phone,
@@ -294,6 +328,7 @@ export class LeadRepository {
             lead,
             campaign,
             userStatus: 'new' as const,
+            deduplicated: false,
           };
         } catch (error) {
           if (!session) {
@@ -304,6 +339,15 @@ export class LeadRepository {
       });
     } catch (error) {
       if (isDuplicateKeyError(error)) {
+        if (leadData.idempotencyKey) {
+          const existingRetry = await this.findExistingByIdempotencyKey(
+            leadData.idempotencyKey,
+          );
+          if (existingRetry) {
+            return existingRetry;
+          }
+        }
+
         const matches = await this.findUsersByEmailOrPhone(userData.email, userData.phone);
         if (matches.length > 1) {
           throw new IdentityConflictError();

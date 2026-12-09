@@ -11,20 +11,6 @@ export interface IUtmCampaign extends Document {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
-  platform?: string;
-  gclid?: string;
-  fbclid?: string;
-  fbp?: string;
-  fbc?: string;
-  matchtype?: string;
-  network?: string;
-  device?: string;
-  keyword?: string;
-  placement?: string;
-  campaignid?: string;
-  adgroupid?: string;
-  clientIp?: string;
-  userAgent?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -34,13 +20,6 @@ const utmFieldSpec = {
   required: false,
   trim: true,
   maxlength: UTM_MAX_VALUE_LENGTH,
-};
-
-const optionalMetadataFieldSpec = {
-  type: String,
-  required: false,
-  trim: true,
-  maxlength: 256,
 };
 
 const UtmCampaignSchema = new Schema<IUtmCampaign>(
@@ -69,30 +48,6 @@ const UtmCampaignSchema = new Schema<IUtmCampaign>(
     utm_campaign: utmFieldSpec,
     utm_content: utmFieldSpec,
     utm_term: utmFieldSpec,
-    platform: optionalMetadataFieldSpec,
-    gclid: optionalMetadataFieldSpec,
-    fbclid: optionalMetadataFieldSpec,
-    fbp: optionalMetadataFieldSpec,
-    fbc: optionalMetadataFieldSpec,
-    matchtype: optionalMetadataFieldSpec,
-    network: optionalMetadataFieldSpec,
-    device: optionalMetadataFieldSpec,
-    keyword: optionalMetadataFieldSpec,
-    placement: optionalMetadataFieldSpec,
-    campaignid: optionalMetadataFieldSpec,
-    adgroupid: optionalMetadataFieldSpec,
-    clientIp: {
-      type: String,
-      required: false,
-      trim: true,
-      maxlength: 64,
-    },
-    userAgent: {
-      type: String,
-      required: false,
-      trim: true,
-      maxlength: 512,
-    },
   },
   {
     timestamps: true,

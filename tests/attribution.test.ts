@@ -189,3 +189,42 @@ test("clearConsumedAttribution clears matching snapshot and preserves newer camp
   assert.equal(clearedCurrent, true);
   assert.equal(readStoredAttribution(storage), null);
 });
+
+test("UTM attribution persists on failure/retry, clears after verified success, and handles subsequent submissions", () => {
+  const storage = new MemoryStorage();
+
+  // 1. Landing with campaign, then navigating to clean URL
+  const landed = captureAttributionFromSearch(
+    "?utm_source=google&utm_medium=cpc&utm_campaign=solar2026",
+    storage,
+  );
+  assert.ok(landed);
+  captureAttributionFromSearch("", storage);
+
+  // 2. Failed submission does NOT clear attribution; retry resolves the same snapshot
+  const firstAttempt = resolveFormAttribution("", storage);
+  assert.ok(firstAttempt);
+  assert.equal(firstAttempt.snapshotId, landed.snapshotId);
+
+  const retryAttempt = resolveFormAttribution("", storage);
+  assert.ok(retryAttempt);
+  assert.equal(retryAttempt.snapshotId, landed.snapshotId);
+  assert.deepEqual(retryAttempt.params, {
+    utm_source: "google",
+    utm_medium: "cpc",
+    utm_campaign: "solar2026",
+  });
+
+  // 3. Verified API success clears the consumed snapshot
+  assert.equal(clearConsumedAttribution(retryAttempt, storage), true);
+  assert.equal(readStoredAttribution(storage), null);
+
+  // 4. Subsequent submission on clean URL has no stale attribution, while live URL still resolves if present
+  assert.equal(resolveFormAttribution("", storage), null);
+  const liveUrlSubsequent = resolveFormAttribution("?utm_source=google&utm_campaign=solar2026", storage);
+  assert.ok(liveUrlSubsequent);
+  assert.deepEqual(liveUrlSubsequent.params, {
+    utm_source: "google",
+    utm_campaign: "solar2026",
+  });
+});

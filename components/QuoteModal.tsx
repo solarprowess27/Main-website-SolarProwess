@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { resolveFormAttribution } from "@/lib/attribution";
+import { clearConsumedAttribution, resolveFormAttribution } from "@/lib/attribution";
 import {
   createSubmissionSignature,
   FIELD_LIMITS,
@@ -30,11 +30,9 @@ interface QuoteModalProps {
   onClose: () => void;
 }
 
-const DEFAULT_STATUS = "Demo form. No information is sent or saved.";
-const SUCCESS_STATUS =
-  "Demo check complete. Your details are valid. No quote request was sent.";
+const SUCCESS_STATUS = "Thank you! Your solar quote request has been submitted.";
 const DUPLICATE_STATUS =
-  "Demo check already completed for these details. Update any field to validate again.";
+  "Your quote request has already been submitted. Update any field to send another request.";
 
 const QUOTE_FIELD_ORDER: readonly QuoteFormField[] = [
   "name",
@@ -43,6 +41,37 @@ const QUOTE_FIELD_ORDER: readonly QuoteFormField[] = [
   "city",
   "bill",
 ];
+
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+interface SignupApiResponse {
+  success?: boolean;
+  message?: string;
+  errors?: Record<string, string>;
+  data?: {
+    ignored?: boolean;
+  };
+}
+
+function mapServerQuoteErrors(serverErrors?: Record<string, string>): QuoteFormErrors {
+  if (!serverErrors) return {};
+  const mapped: QuoteFormErrors = {};
+  if (serverErrors.name) mapped.name = serverErrors.name;
+  if (serverErrors.email) mapped.email = serverErrors.email;
+  if (serverErrors.mobile ?? serverErrors.phone) {
+    mapped.mobile = serverErrors.mobile ?? serverErrors.phone;
+  }
+  if (serverErrors.city) mapped.city = serverErrors.city;
+  if (serverErrors.bill ?? serverErrors.monthlyBill) {
+    mapped.bill = serverErrors.bill ?? serverErrors.monthlyBill;
+  }
+  return mapped;
+}
 
 export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function QuoteModal(
   { isOpen, onClose },
@@ -55,6 +84,7 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
   const cityInputRef = useRef<HTMLInputElement | null>(null);
   const billInputRef = useRef<HTMLInputElement | null>(null);
   const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string>(generateIdempotencyKey());
 
   const [values, setValues] = useState<QuoteFormValues>({
     name: "",
@@ -65,7 +95,9 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
     website: "",
   });
   const [errors, setErrors] = useState<QuoteFormErrors>({});
-  const [statusMessage, setStatusMessage] = useState(DEFAULT_STATUS);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [statusIsError, setStatusIsError] = useState(false);
   const [lastSubmittedSignature, setLastSubmittedSignature] = useState<string | null>(
     null,
   );
@@ -81,11 +113,14 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
           delete next.bill;
           return next;
         });
-        setStatusMessage(DEFAULT_STATUS);
+        setStatusMessage("");
+        setStatusIsError(false);
         setLastSubmittedSignature(null);
+        idempotencyKeyRef.current = generateIdempotencyKey();
       },
       resetStatus() {
-        setStatusMessage(DEFAULT_STATUS);
+        setStatusMessage("");
+        setStatusIsError(false);
         setLastSubmittedSignature(null);
       },
     }),
@@ -130,8 +165,10 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
   const handleFieldChange = (field: keyof QuoteFormValues, nextValue: string) => {
     const nextValues = { ...values, [field]: nextValue };
     setValues(nextValues);
-    setStatusMessage(DEFAULT_STATUS);
+    setStatusMessage("");
+    setStatusIsError(false);
     setLastSubmittedSignature(null);
+    idempotencyKeyRef.current = generateIdempotencyKey();
 
     if (field !== "website" && errors[field]) {
       const validation = validateQuoteForm(nextValues);
@@ -153,54 +190,117 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
     map[field]?.focus();
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submittingRef.current) {
+    if (submittingRef.current || isSubmitting) {
       return;
     }
+
+    const validation = validateQuoteForm(values);
+    setValues(validation.normalized);
+
+    if (validation.honeypotTriggered) {
+      setErrors({});
+      setStatusMessage("");
+      setStatusIsError(false);
+      return;
+    }
+
+    if (!validation.isValid) {
+      setErrors(validation.errors);
+      setStatusMessage("");
+      setStatusIsError(false);
+      const firstInvalid = QUOTE_FIELD_ORDER.find((f) => validation.errors[f]);
+      if (firstInvalid) {
+        focusField(firstInvalid);
+      }
+      return;
+    }
+
+    setErrors({});
+    const signature = createSubmissionSignature({
+      name: validation.normalized.name,
+      email: validation.normalized.email,
+      mobile: validation.normalized.mobile,
+      city: validation.normalized.city,
+      bill: validation.normalized.bill,
+    });
+
+    if (lastSubmittedSignature === signature) {
+      setStatusMessage(DUPLICATE_STATUS);
+      setStatusIsError(false);
+      return;
+    }
+
     submittingRef.current = true;
+    setIsSubmitting(true);
+    setStatusMessage("");
+    setStatusIsError(false);
+
+    const consumedSnapshot = resolveFormAttribution();
 
     try {
-      const validation = validateQuoteForm(values);
-      setValues(validation.normalized);
-
-      if (validation.honeypotTriggered) {
-        setErrors({});
-        setStatusMessage(DEFAULT_STATUS);
-        return;
-      }
-
-      if (!validation.isValid) {
-        setErrors(validation.errors);
-        setStatusMessage(DEFAULT_STATUS);
-        const firstInvalid = QUOTE_FIELD_ORDER.find((f) => validation.errors[f]);
-        if (firstInvalid) {
-          focusField(firstInvalid);
-        }
-        return;
-      }
-
-      setErrors({});
-      const signature = createSubmissionSignature({
-        name: validation.normalized.name,
-        email: validation.normalized.email,
-        mobile: validation.normalized.mobile,
-        city: validation.normalized.city,
-        bill: validation.normalized.bill,
+      const response = await fetch("/api/signup", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: validation.normalized.name,
+          email: validation.normalized.email,
+          mobile: validation.normalized.mobile,
+          city: validation.normalized.city,
+          bill: validation.normalized.bill,
+          website: values.website ?? "",
+          route: typeof window !== "undefined" ? window.location.pathname || "/" : "/",
+          idempotencyKey: idempotencyKeyRef.current,
+          attribution: consumedSnapshot
+            ? { params: consumedSnapshot.params }
+            : undefined,
+        }),
       });
 
-      if (lastSubmittedSignature === signature) {
-        setStatusMessage(DUPLICATE_STATUS);
+      let payload: SignupApiResponse | null = null;
+      try {
+        payload = (await response.json()) as SignupApiResponse;
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok || !payload?.success) {
+        if (response.status === 400 && payload?.errors) {
+          const mapped = mapServerQuoteErrors(payload.errors);
+          if (Object.keys(mapped).length > 0) {
+            setErrors(mapped);
+            const firstInvalid = QUOTE_FIELD_ORDER.find((f) => mapped[f]);
+            if (firstInvalid) {
+              focusField(firstInvalid);
+            }
+          }
+        }
+        setStatusMessage(
+          payload?.message ||
+            "Unable to submit your quote request right now. Please try again.",
+        );
+        setStatusIsError(true);
         return;
       }
 
-      // Resolve UTM attribution (live URL first, sessionStorage fallback) without clearing it.
-      void resolveFormAttribution();
+      if (!payload.data?.ignored) {
+        clearConsumedAttribution(consumedSnapshot);
+      }
 
       setLastSubmittedSignature(signature);
       setStatusMessage(SUCCESS_STATUS);
+      setStatusIsError(false);
+    } catch {
+      setStatusMessage(
+        "Network error while submitting your quote request. Please try again.",
+      );
+      setStatusIsError(true);
     } finally {
       submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -397,10 +497,20 @@ export const QuoteModal = forwardRef<QuoteModalHandle, QuoteModalProps>(function
           {errors.bill ?? ""}
         </small>
 
-        <button className="confirm" type="submit">
-          Request my free quote
+        <button
+          className="confirm disabled:opacity-60 disabled:cursor-not-allowed"
+          type="submit"
+          disabled={isSubmitting}
+          aria-busy={isSubmitting}
+        >
+          {isSubmitting ? "Submitting..." : "Request my free quote"}
         </button>
-        <p role="status">{statusMessage}</p>
+        <p
+          role="status"
+          style={statusIsError ? { color: "#97311c" } : undefined}
+        >
+          {statusMessage}
+        </p>
       </form>
     </dialog>
   );

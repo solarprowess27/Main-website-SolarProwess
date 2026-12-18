@@ -7,6 +7,7 @@ const NAV_LINKS = [
   { label: "Home", href: "#home", path: "home", active: true },
   { label: "About", href: "#about", path: "about", active: false },
   { label: "Services", href: "#solutions-section", path: "services", active: false },
+  { label: "Calculator", href: "#calculator-section", path: "calculator", active: false },
   { label: "Resources", href: "#resources", path: "resources", active: false },
   { label: "Contact", href: "#quote-section", path: "contact", active: false },
 ] as const;
@@ -115,7 +116,7 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-8"
+          className="hidden md:flex items-center gap-4 lg:gap-8"
           data-active-classes="text-primary font-label-lg"
         >
           {NAV_LINKS.map((item) =>
@@ -123,7 +124,7 @@ export function SiteHeader() {
               <a
                 key={item.href}
                 aria-current="page"
-                className="transition-colors text-primary font-label-lg font-bold relative after:content-[''] after:absolute after:-bottom-1.5 after:left-0 after:w-full after:h-0.5 after:bg-gradient-to-r after:from-emerald-500 after:to-teal-600 after:rounded-full"
+                className="whitespace-nowrap transition-colors text-primary font-label-lg font-bold relative after:content-[''] after:absolute after:-bottom-1.5 after:left-0 after:w-full after:h-0.5 after:bg-gradient-to-r after:from-emerald-500 after:to-teal-600 after:rounded-full"
                 data-path={item.path}
                 href={item.href}
               >
@@ -132,7 +133,7 @@ export function SiteHeader() {
             ) : (
               <a
                 key={item.href}
-                className="font-body-sm text-body-sm font-bold text-on-surface-variant hover:text-emerald-700 transition-colors"
+                className="whitespace-nowrap font-body-sm text-body-sm font-bold text-on-surface-variant hover:text-emerald-700 transition-colors"
                 data-path={item.path}
                 href={item.href}
               >
